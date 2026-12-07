@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate the fixed schema, typed dates, native images, links and WPS click layer."""
+"""Validate schema, dates, native images, D/seller links and unlinked E images."""
 from __future__ import annotations
 import argparse
 import copy
@@ -22,30 +22,74 @@ COMPANY_FIELDS={'公司主体','公司地址','主体所在国家/地区'}
 def removed_legacy_field(value):
     if not isinstance(value,str): return False
     return ('商标' in value or 'trademark' in value.casefold() or
+            any(field in value for field in ('原价','参考价','折扣')) or
             re.fullmatch(r'\$?(?:AG|AH|AI)\$?\d*',value.strip(),re.I) is not None)
 
 def legacy_note(value):
     text=value if isinstance(value,str) else json.dumps(value,ensure_ascii=False)
-    return re.search(r'商标|trademark|\bUSPTO\b|\bTSDR\b',text,re.I) is not None
+    return re.search(r'商标|trademark|\bUSPTO\b|\bTSDR\b|原价|参考价|折扣',text,re.I) is not None
+
+_REMOVED=object()
+
+def _clean_legacy_value(value):
+    """Strip retired structured fields recursively without filtering ordinary facts."""
+    if isinstance(value,dict):
+        if value.get('source_type')=='third_party_trademark_candidates': return _REMOVED
+        result={}
+        for key,item in value.items():
+            if removed_legacy_field(key): continue
+            if key=='notes' and isinstance(item,list):
+                item=[note for note in item if not legacy_note(note)]
+            elif key in ('_highlight_fields','_highlight_fields_resolved'):
+                if isinstance(item,list): item=[field for field in item if not removed_legacy_field(field)]
+                elif removed_legacy_field(item): continue
+            cleaned=_clean_legacy_value(item)
+            if cleaned is not _REMOVED: result[key]=cleaned
+        return result
+    if isinstance(value,list):
+        result=[]
+        for item in value:
+            cleaned=_clean_legacy_value(item)
+            if cleaned is not _REMOVED: result.append(cleaned)
+        return result
+    # Brand/company names and their source strings can legitimately contain
+    # words such as Trademark or Discount; only notes use text filtering.
+    return value
 
 def remove_legacy_export_data(data):
     """Discard retired result fields/caches; ordinary brand/company facts stay."""
-    for key in list(data):
-        if removed_legacy_field(key): data.pop(key,None)
-    for row in [*data.get('records',[]),*data.get('variants',[])]:
-        if not isinstance(row,dict): continue
-        for key in list(row):
-            if removed_legacy_field(key): row.pop(key,None)
-        for field in ['_sources','_field_provenance']:
-            mapping=row.get(field)
-            if isinstance(mapping,dict): row[field]={key:value for key,value in mapping.items() if not removed_legacy_field(key) and not (isinstance(value,dict) and value.get('source_type')=='third_party_trademark_candidates')}
-        for field in ['_highlight_fields','_highlight_fields_resolved']:
-            value=row.get(field)
-            if isinstance(value,dict): row[field]={key:color for key,color in value.items() if not removed_legacy_field(key)}
-            elif isinstance(value,list): row[field]=[key for key in value if not removed_legacy_field(key)]
-            elif removed_legacy_field(value): row.pop(field,None)
-    if isinstance(data.get('notes'),list): data['notes']=[note for note in data['notes'] if not legacy_note(note)]
+    cleaned=_clean_legacy_value(data)
+    data.clear()
+    data.update(cleaned)
     return data
+
+def validate_notes_legacy_fields(note_rows):
+    """Reject retired exports independently of whether source JSON is supplied."""
+    blocks=[]
+    latest={}
+    for label,text in note_rows:
+        base=re.sub(r'\s*（续\d+）$','',label)
+        if base!=label:
+            if base not in latest: raise ValueError('Notes continuation is missing its initial row')
+            blocks[latest[base]][1]+=text
+        else:
+            latest[label]=len(blocks)
+            blocks.append([label,text])
+    for label,text in blocks:
+        if label=='说明' and legacy_note(text):
+            raise ValueError('Notes still contain retired list-price, discount, or trademark data')
+        match=re.fullmatch(r'(?:[A-Z0-9]{10}(?: / [A-Z0-9]{10})?|变体) (.+)',label)
+        if not match: continue
+        field=match.group(1)
+        if removed_legacy_field(field):
+            raise ValueError(f'Notes still contain a retired field: {field}')
+        # Supplemental data and structured sources may be split across rows.
+        try: structured=json.loads(text)
+        except (ValueError,TypeError):
+            if field=='变体补充资料': raise ValueError('Invalid variant supplemental data in notes')
+            continue
+        if isinstance(structured,(dict,list)) and _clean_legacy_value(structured)!=structured:
+            raise ValueError('Notes still contain nested retired fields')
 
 def excel_date_serial(value):
     """Calendar date: YYYY-MM-DD, aware ISO, or Unix milliseconds -> integer."""
@@ -82,6 +126,9 @@ def excel_datetime_serial(value):
 
 def excel_beijing_date_serial(value):
     """Beijing calendar date as an Excel integer. The time of day is discarded."""
+    # Reusing a confirmed workbook preserves its already stored calendar date;
+    # it must not invent a time of day or a raw UTC updatedTime millisecond value.
+    if isinstance(value,str) and re.fullmatch(r'\d{4}-\d{2}-\d{2}',value): return excel_date_serial(value)
     serial=excel_datetime_serial(value)
     if serial is None: return None
     return int(math.floor(serial+1e-9))
@@ -154,7 +201,8 @@ def column_letter(number):
     while number: number,rem=divmod(number-1,26); result=chr(65+rem)+result
     return result
 
-def validate_workbook(path,data=None,schema=None,require_click_layer=True,require_asin_text_links=True):
+def validate_workbook(path,data=None,schema=None,require_click_layer=False,require_asin_text_links=True):
+    if require_click_layer: raise ValueError('E-column images must be unlinked; click layers are not supported')
     if data is not None: data=remove_legacy_export_data(copy.deepcopy(data))
     if schema is None: schema=json.loads((Path(__file__).resolve().parent.parent/'references/schema.json').read_text(encoding='utf-8'))
     if len(schema['headers'])!=33: raise ValueError('Schema must contain exactly 33 columns')
@@ -186,6 +234,17 @@ def validate_workbook(path,data=None,schema=None,require_click_layer=True,requir
     lookup={r.get('Id'):r for r in rels}
     hyperlinks=list(sheet.find(Q(MAIN,'hyperlinks'))) if sheet.find(Q(MAIN,'hyperlinks')) is not None else []
     if len({h.get('ref') for h in hyperlinks})!=len(hyperlinks): raise ValueError('Duplicate cell hyperlinks')
+    def touches_e(reference):
+        bounds=reference.split(':')
+        letters=[re.match(r'\$?([A-Z]+)',bound) for bound in bounds]
+        if any(item is None for item in letters): raise ValueError('Invalid hyperlink reference')
+        numbers=[]
+        for item in letters:
+            value=0
+            for char in item.group(1): value=value*26+ord(char)-64
+            numbers.append(value)
+        return min(numbers)<=5<=max(numbers)
+    if any(touches_e(h.get('ref','')) for h in hyperlinks): raise ValueError('E-column hyperlinks are not allowed')
     linkmap={}
     for h in hyperlinks:
         relation=lookup[h.get(Q(REL,'id'))]
@@ -296,36 +355,24 @@ def validate_workbook(path,data=None,schema=None,require_click_layer=True,requir
         for relation in root:
             if relation.get('TargetMode')!='External' and resolve_part(owner,relation.get('Target','')) not in files: raise ValueError(f'Broken relationship: {name}')
     overlays={}
-    drawing_tag=sheet.find(Q(MAIN,'drawing'))
-    if drawing_tag is not None:
-        drawing_name=resolve_part(part,lookup[drawing_tag.get(Q(REL,'id'))].get('Target')); drawing=ET.fromstring(files[drawing_name])
-        draw_rels={r.get('Id'):r for r in ET.fromstring(files[rel_path(drawing_name)])}
-        ids=[n.get('id') for n in drawing.iter(Q(XDR,'cNvPr'))]
-        if len(set(ids))!=len(ids): raise ValueError('Duplicate drawing object IDs')
-        for anchor in drawing:
-            shape=anchor.find(Q(XDR,'sp'))
-            if shape is None: continue
-            nv=shape.find('./'+Q(XDR,'nvSpPr')+'/'+Q(XDR,'cNvPr'))
-            if nv is None or not (nv.get('name') or '').startswith(HOTSPOT_PREFIX): continue
-            if anchor.tag!=Q(XDR,'twoCellAnchor') or anchor.get('editAs')!='twoCell': raise ValueError('Hot spot must move/size with cells')
-            frm,to=anchor.find(Q(XDR,'from')),anchor.find(Q(XDR,'to')); row=int(frm.findtext(Q(XDR,'row')))+1; ref=f'E{row}'
-            if ref in overlays: raise ValueError('Duplicate image click overlay')
-            expected_from={'col':'4','colOff':'0','row':str(row-1),'rowOff':'0'}; expected_to={'col':'5','colOff':'0','row':str(row),'rowOff':'0'}
-            if any(frm.findtext(Q(XDR,k))!=v for k,v in expected_from.items()) or any(to.findtext(Q(XDR,k))!=v for k,v in expected_to.items()): raise ValueError('Overlay does not cover its E cell')
-            props=shape.find(Q(XDR,'spPr')); alpha=props.find('./'+Q(DRAW,'solidFill')+'/'+Q(DRAW,'srgbClr')+'/'+Q(DRAW,'alpha'))
-            if alpha is None or alpha.get('val')!='0' or props.find('./'+Q(DRAW,'ln')+'/'+Q(DRAW,'noFill')) is None: raise ValueError('Overlay must be transparent with no outline')
-            if props.find(Q(DRAW,'prstGeom')).get('prst')!='rect' or any((t.text or '') for t in shape.iter(Q(DRAW,'t'))): raise ValueError('Unexpected overlay geometry/text')
-            click=nv.find(Q(DRAW,'hlinkClick')); relation=draw_rels[click.get(Q(REL,'id'))]; url=f'https://www.amazon.com/dp/{asins[row]}'
-            if relation.get('Type')!=REL+'/hyperlink' or relation.get('TargetMode')!='External' or relation.get('Target')!=url: raise ValueError('Overlay/ASIN mismatch')
-            overlays[ref]=url
-    if (require_click_layer and image_cells) or overlays:
-        if set(overlays)!=set(image_cells): raise ValueError('Click overlay rows do not match native images')
+    for name,raw in files.items():
+        if not (name.startswith('xl/drawings/') and name.endswith('.xml')): continue
+        drawing=ET.fromstring(raw)
+        if any((node.get('name') or '').startswith(HOTSPOT_PREFIX) for node in drawing.iter(Q(XDR,'cNvPr'))):
+            raise ValueError('E-column image click overlays are not allowed')
+    notes_sheet=ET.fromstring(files[sheet_part(files,'说明')])
+    notes_headers=[cell_text(c,shared) for c in notes_sheet.find(Q(MAIN,'sheetData'))[0]]
+    if notes_headers!=['项目','说明']: raise ValueError('Notes must use the Grok two-column format')
+    note_rows=[]
+    for note_row in list(notes_sheet.find(Q(MAIN,'sheetData')))[1:]:
+        mapped={re.match(r'[A-Z]+',c.get('r')).group():cell_text(c,shared) for c in note_row}
+        note_rows.append((str(mapped.get('A') or ''),str(mapped.get('B') or '')))
+    validate_notes_legacy_fields(note_rows)
     records=data.get('records',[]) if data is not None else None
     expected_count=len(records) if records is not None else len(asins)
     if len(asins)!=expected_count: raise ValueError('Product row count mismatch')
     for row,asin in asins.items():
         expected=f'https://www.amazon.com/dp/{asin}'
-        if linkmap.get(f'E{row}')!=expected: raise ValueError(f'Missing E{row} image-cell hyperlink')
         if require_asin_text_links and linkmap.get(f'D{row}')!=expected: raise ValueError(f'Missing D{row} ASIN text hyperlink')
     if records is not None:
         if len(image_cells)!=sum(bool(r.get('_image')) for r in records): raise ValueError('Native image count mismatch')
@@ -352,24 +399,54 @@ def validate_workbook(path,data=None,schema=None,require_click_layer=True,requir
             if record.get('_sales_estimated') and fill_color(cells[sales_ref])!='FCE4D6': raise ValueError('Estimated sales orange marker missing')
             seller_ref=f'{column_letter(headers.index("卖家主页")+1)}{row}'
             if record.get('卖家主页') and linkmap.get(seller_ref)!=record['卖家主页']: raise ValueError('Seller hyperlink mismatch')
-        expected_links=expected_count*(2 if require_asin_text_links else 1)+sum(bool(r.get('卖家主页')) for r in records)
+        expected_links=expected_count*(1 if require_asin_text_links else 0)+sum(bool(r.get('卖家主页')) for r in records)
         if len(hyperlinks)!=expected_links: raise ValueError('Cell hyperlink count mismatch')
         variant_sheet=ET.fromstring(files[sheet_part(files,'变体明细')])
         variant_cells={c.get('r'):c for c in variant_sheet.iter(Q(MAIN,'c'))}
-        variants=data.get('variants',[])
-        variant_headers=list(dict.fromkeys(['父ASIN','ASIN']+[key for row in variants for key in row if not key.startswith('_')]))
-        date_fields=data.get('variant_date_fields',['上架时间'])
-        datetime_fields=data.get('variant_datetime_fields',['卖家精灵数据更新时间'])
+        from variant_layout import VARIANT_HEADERS,normalized_variants
+        variants=normalized_variants(data)
+        variant_headers=VARIANT_HEADERS
+        variant_data_rows=[r for r in variant_sheet.find(Q(MAIN,'sheetData')) if int(r.get('r'))>=2]
+        if len(variant_data_rows)!=len(variants): raise ValueError('Variant row count mismatch')
+        actual_variant_headers=[cell_text(variant_cells.get(f'{column_letter(i)}1'),shared) for i in range(1,8)]
+        if actual_variant_headers!=variant_headers: raise ValueError('Variant columns must match the Grok seven-column format')
+        variant_relationships={r.get('Id'):r.get('Target') for r in ET.fromstring(files[rel_path(sheet_part(files,'变体明细'))])} if rel_path(sheet_part(files,'变体明细')) in files else {}
+        variant_links={link.get('ref'):variant_relationships[link.get(Q(REL,'id'))] for link in variant_sheet.findall('./'+Q(MAIN,'hyperlinks')+'/'+Q(MAIN,'hyperlink'))}
         for row,record in enumerate(variants,2):
             for index,field in enumerate(variant_headers,1):
                 ref=f'{column_letter(index)}{row}'
-                if field in date_fields: check_date_cell(ref,excel_date_serial(record.get(field)),True,variant_cells)
-                elif field in datetime_fields: check_date_cell(ref,excel_beijing_date_serial(record.get(field)),True,variant_cells)
-                elif isinstance(record.get(field),str):
+                if isinstance(record.get(field),str):
                     expected=record[field]
                     if re.match(r'^[=+@]',expected): expected="'"+expected
                     if cell_text(variant_cells.get(ref),shared)!=expected: raise ValueError(f'Variant text changed/truncated at {ref}')
-    return {'passed':True,'columns':33,'image_cells':len(image_cells),'click_overlays':len(overlays),'hyperlinks':len(hyperlinks),'source_image_bytes_verified':verified_image_bytes,'xml_parts':sum(n.endswith(('.xml','.rels')) for n in files),'native_application_visual_check':False,'native_sort_filter_check':False}
+                elif record.get(field) is None:
+                    if cell_text(variant_cells.get(ref),shared) not in (None,''): raise ValueError(f'Unexpected variant value at {ref}')
+                elif isinstance(record.get(field),bool):
+                    cell=variant_cells.get(ref)
+                    if cell is None or cell.get('t')!='b' or cell.findtext(Q(MAIN,'v'))!=str(int(record[field])): raise ValueError(f'Variant boolean mismatch at {ref}')
+                elif isinstance(record.get(field),(int,float)):
+                    cell=variant_cells.get(ref)
+                    if cell is None or cell.get('t') not in (None,'n') or float(cell.findtext(Q(MAIN,'v')))!=record[field]: raise ValueError(f'Variant number mismatch at {ref}')
+            if record.get('子ASIN') and variant_links.get(f'D{row}')!=f'https://www.amazon.com/dp/{record["子ASIN"]}': raise ValueError('Variant child-ASIN hyperlink mismatch')
+        for record in variants:
+            identity=' / '.join(str(record[key]) for key in ('搜索结果ASIN','子ASIN') if record.get(key)) or '变体'
+            def note_value(label):
+                prefix=identity+' '+label
+                return ''.join(value for item,value in note_rows if item==prefix or item.startswith(prefix+'（续'))
+            extras=record.get('_extra_fields')
+            if extras:
+                try: actual_extras=json.loads(note_value('变体补充资料'))
+                except (ValueError,TypeError): raise ValueError(f'Variant supplemental fields missing for {identity}')
+                if actual_extras!=extras: raise ValueError(f'Variant supplemental fields changed for {identity}')
+            for field,value in (record.get('_sources') or {}).items():
+                actual=note_value('变体'+field+'来源')
+                if isinstance(value,str):
+                    expected="'"+value if re.match(r'^[=+@]',value) else value
+                    if actual!=expected: raise ValueError(f'Variant source lost its ASIN association: {identity}, {field}')
+                elif json.loads(actual)!=value: raise ValueError(f'Variant source changed: {identity}, {field}')
+    from apply_grok_format import validate_grok_format
+    grok_format=validate_grok_format(files)
+    return {'passed':True,'columns':33,'image_cells':len(image_cells),'click_overlays':len(overlays),'hyperlinks':len(hyperlinks),'source_image_bytes_verified':verified_image_bytes,'xml_parts':sum(n.endswith(('.xml','.rels')) for n in files),'grok_format':grok_format,'native_application_visual_check':False,'native_sort_filter_check':False}
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__); parser.add_argument('workbook',type=Path); parser.add_argument('--input',type=Path)
@@ -380,6 +457,6 @@ def main():
             if record.get('_image'):
                 image=Path(record['_image'])
                 if not image.is_absolute(): record['_image']=str(args.input.resolve().parent/image)
-    print(json.dumps(validate_workbook(args.workbook,data,require_click_layer=not args.no_wps_click_layer,require_asin_text_links=not args.no_asin_text_links),ensure_ascii=False))
+    print(json.dumps(validate_workbook(args.workbook,data,require_asin_text_links=not args.no_asin_text_links),ensure_ascii=False))
 
 if __name__=='__main__': main()

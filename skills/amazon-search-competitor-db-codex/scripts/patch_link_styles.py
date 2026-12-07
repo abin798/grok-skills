@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Add standard Hyperlink cell styling/tooltips while preserving native image parts.
+"""Style D-column ASIN and seller hyperlinks while preserving unlinked native images.
 
-This matches XlsxWriter embed_image(url=...)'s documented cell-hyperlink
-mechanism. It does not invent a nonexistent _localImage URL field and cannot
-prove WPS click behavior without a native-application test.
+The E-column native images intentionally have no hyperlink. Only the D-column
+ASIN and seller-page cells are styled as links; image and richData parts are
+kept byte-for-byte unchanged.
 """
 from __future__ import annotations
 import argparse
@@ -73,16 +73,12 @@ def patch_link_styles(src,dst,add_asin_links=True):
     rel_path=posixpath.dirname(part)+'/_rels/'+posixpath.basename(part)+'.rels'
     relations=ET.fromstring(files[rel_path]) if rel_path in files else ET.Element(Q(P,'Relationships'))
     links=sheet.find(Q(S,'hyperlinks'))
-    if links is None: raise ValueError('Source has no worksheet hyperlinks; expected existing E-image links')
+    if links is None: raise ValueError('Source has no worksheet hyperlinks; expected D-column ASIN links')
     link_by_ref={x.get('ref'):x for x in links}
     relationship_by_id={x.get('Id'):x for x in relations}
     for row,asin in asins.items():
         expected='https://www.amazon.com/dp/'+asin
-        ref='E'+row
-        if ref not in link_by_ref: raise ValueError(f'Missing original image hyperlink {ref}')
-        actual=relationship_by_id[link_by_ref[ref].get(Q(R,'id'))].get('Target')
-        if actual!=expected: raise ValueError(f'Image hyperlink {ref} does not match D-column ASIN')
-        link_by_ref[ref].set('tooltip',f'打开亚马逊商品 {asin}')
+        if 'E'+row in link_by_ref: raise ValueError('E-column native images must not have hyperlinks')
         if add_asin_links:
             ref='D'+row
             hyperlink=link_by_ref.get(ref)
@@ -167,7 +163,7 @@ def patch_link_styles(src,dst,add_asin_links=True):
         os.replace(temp,dst)
     finally:
         if os.path.exists(temp): os.unlink(temp)
-    return {'asins':len(asins),'image_cell_links':sum(ref.startswith('E') for ref in link_by_ref),'asin_text_links':sum(ref.startswith('D') for ref in link_by_ref),'hyperlinks':len(link_by_ref),'styled_hyperlinks':len(touched),'protected_image_and_richdata_parts_unchanged':len(protected),'native_wps_click_tested':False,'mechanism':'standard worksheet cell hyperlink + built-in Hyperlink style (XlsxWriter embed_image(url=...) mechanism)'}
+    return {'asins':len(asins),'image_cell_links':sum(ref.startswith('E') for ref in link_by_ref),'asin_text_links':sum(ref.startswith('D') for ref in link_by_ref),'hyperlinks':len(link_by_ref),'styled_hyperlinks':len(touched),'protected_image_and_richdata_parts_unchanged':len(protected),'native_wps_click_tested':False,'mechanism':'D-column ASIN and seller cell hyperlinks; E-column native images have no hyperlink'}
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)

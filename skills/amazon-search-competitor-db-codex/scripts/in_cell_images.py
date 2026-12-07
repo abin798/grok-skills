@@ -153,7 +153,7 @@ def finish_workbook(src, dst, data, schema, allow_missing_images=False):
             for c in list(cell): cell.remove(c)
             cell.set('t','inlineStr')
             ET.SubElement(ET.SubElement(cell,Q(MAIN,'is')),Q(MAIN,'t')).text='图片缺失'
-        for href,target in [(ref,f'https://www.amazon.com/dp/{record["ASIN"]}'),(f'{seller_col}{i}',record.get('卖家主页'))]:
+        for href,target in [(f'D{i}',f'https://www.amazon.com/dp/{record["ASIN"]}'),(f'{seller_col}{i}',record.get('卖家主页'))]:
             if not target: continue
             if not str(target).startswith(('https://','http://')): raise ValueError(f'Invalid hyperlink: {target}')
             rid=add_relationship(rels,REL+'/hyperlink',str(target),True)
@@ -193,6 +193,26 @@ def finish_workbook(src, dst, data, schema, allow_missing_images=False):
                     cell.set('t','n')
     files[part]=xml_bytes(sheet,original)
     if len(rels): files[rpath]=xml_bytes(rels)
+    variant_part=sheet_part(files,'变体明细')
+    variant_original=files[variant_part]
+    variant_sheet=ET.fromstring(variant_original)
+    variant_rels_path=rel_path(variant_part)
+    variant_rels=ET.fromstring(files[variant_rels_path]) if variant_rels_path in files else ET.Element(Q(PKG,'Relationships'))
+    variant_links=ET.Element(Q(MAIN,'hyperlinks'))
+    for row,record in enumerate(data.get('variants',[]),2):
+        asin=record.get('子ASIN')
+        if not asin: continue
+        if not re.fullmatch(r'[A-Z0-9]{10}',str(asin)): raise ValueError('Invalid child ASIN')
+        rid=add_relationship(variant_rels,REL+'/hyperlink',f'https://www.amazon.com/dp/{asin}',True)
+        ET.SubElement(variant_links,Q(MAIN,'hyperlink'),{'ref':f'D{row}',Q(REL,'id'):rid})
+    if len(variant_links):
+        old_links=variant_sheet.find(Q(MAIN,'hyperlinks'))
+        if old_links is not None: variant_sheet.remove(old_links)
+        after={'printOptions','pageMargins','pageSetup','headerFooter','drawing','extLst'}
+        index=next((i for i,e in enumerate(variant_sheet) if e.tag.split('}')[-1] in after),len(variant_sheet))
+        variant_sheet.insert(index,variant_links)
+        files[variant_part]=xml_bytes(variant_sheet,variant_original)
+        files[variant_rels_path]=xml_bytes(variant_rels)
     if images:
         n=len(images)
         ct=ET.fromstring(files['[Content_Types].xml'])

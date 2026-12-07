@@ -1,0 +1,2 @@
+# Preserve the reference workbook's exported XML bytes on every platform.
+assets/grok-format/*.xml -text whitespace=trailing-space,space-before-tab,cr-at-eol

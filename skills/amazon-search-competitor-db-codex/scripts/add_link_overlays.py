@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Add invisible linked rectangle hot spots over existing native E-cell images.
+"""Obsolete overlay builder retained only for validator rejection fixtures.
 
 The image data and richData remain unchanged. Hot spots are DrawingML shapes,
 not replacement floating pictures. Native WPS click/sort/filter testing remains
-necessary after generation.
+necessary after generation. Current deliverables forbid E links and overlays;
+do not invoke this helper in the production generation workflow.
 """
 from __future__ import annotations
 import argparse
@@ -22,6 +23,7 @@ XDR='http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing'
 A='http://schemas.openxmlformats.org/drawingml/2006/main'
 CT='http://schemas.openxmlformats.org/package/2006/content-types'
 PREFIX='CodexASINHotspot_'
+GAP=9525  # one pixel in DrawingML EMUs
 
 def rels_path(part):
     return posixpath.dirname(part)+'/_rels/'+posixpath.basename(part)+'.rels'
@@ -99,8 +101,9 @@ def add_image_link_overlays(source,destination,sheet_name='竞品明细'):
         raise ValueError('Overlay hot spots already exist; rebuild from the workbook without overlays')
     max_id=max([int(x.get('id','0')) for x in drawing.iter(Q(XDR,'cNvPr'))]+[0])
     original_anchors=len(drawing)
-    # Shape xfrm repeats the full-cell anchor in EMUs for consumers that use it.
-    # The authoritative sizing behavior is editAs=twoCell + next-cell boundaries.
+    # Both markers must remain inside the same E cell. WPS may leave a shape
+    # behind during sorting when its end marker lies on the next row/column.
+    # Keep a one-pixel inset and repeat that geometry in xfrm.
     format_pr=sheet.find(Q(S,'sheetFormatPr'))
     default_height=float(format_pr.get('defaultRowHeight','15')) if format_pr is not None else 15.0
     row_heights={int(row.get('r')):float(row.get('ht',default_height)) for row in sheet.find(Q(S,'sheetData'))}
@@ -114,12 +117,16 @@ def add_image_link_overlays(source,destination,sheet_name='竞品明细'):
     left=sum(pixels(col_widths[c]) for c in range(4))*9525
     width=pixels(col_widths[4])*9525
     expected={}
+    expected_geometry={}
     for number,(row,asin) in enumerate(records,1):
         url='https://www.amazon.com/dp/'+asin
+        top=round(sum(row_heights.get(r,default_height) for r in range(1,row))*12700)
+        height=round(row_heights.get(row,default_height)*12700)
+        if width<=2*GAP or height<=2*GAP: raise ValueError(f'E{row}: cell too small for one-pixel link inset')
         anchor=ET.SubElement(drawing,Q(XDR,'twoCellAnchor'),{'editAs':'twoCell'})
-        for tag,col_index,row_index in [('from',4,row-1),('to',5,row)]:
+        for tag,x_offset,y_offset in [('from',GAP,GAP),('to',width-GAP,height-GAP)]:
             marker=ET.SubElement(anchor,Q(XDR,tag))
-            for name,value in [('col',col_index),('colOff',0),('row',row_index),('rowOff',0)]: ET.SubElement(marker,Q(XDR,name)).text=str(value)
+            for name,value in [('col',4),('colOff',x_offset),('row',row-1),('rowOff',y_offset)]: ET.SubElement(marker,Q(XDR,name)).text=str(value)
         shape=ET.SubElement(anchor,Q(XDR,'sp'),{'macro':'','textlink':''})
         nonvisual=ET.SubElement(shape,Q(XDR,'nvSpPr'))
         nv=ET.SubElement(nonvisual,Q(XDR,'cNvPr'),{'id':str(max_id+number),'name':PREFIX+f'E{row}_{asin}','descr':f'透明商品链接热区：{asin}；底图仍为单元格内图片'})
@@ -129,16 +136,15 @@ def add_image_link_overlays(source,destination,sheet_name='竞品明细'):
         ET.SubElement(nonvisual,Q(XDR,'cNvSpPr'))
         props=ET.SubElement(shape,Q(XDR,'spPr'))
         xfrm=ET.SubElement(props,Q(A,'xfrm'))
-        top=sum(row_heights.get(r,default_height) for r in range(1,row))*12700
-        height=row_heights.get(row,default_height)*12700
-        ET.SubElement(xfrm,Q(A,'off'),{'x':str(left),'y':str(round(top))})
-        ET.SubElement(xfrm,Q(A,'ext'),{'cx':str(width),'cy':str(round(height))})
+        ET.SubElement(xfrm,Q(A,'off'),{'x':str(left+GAP),'y':str(top+GAP)})
+        ET.SubElement(xfrm,Q(A,'ext'),{'cx':str(width-2*GAP),'cy':str(height-2*GAP)})
         ET.SubElement(ET.SubElement(props,Q(A,'prstGeom'),{'prst':'rect'}),Q(A,'avLst'))
         fill=ET.SubElement(props,Q(A,'solidFill'))
         ET.SubElement(ET.SubElement(fill,Q(A,'srgbClr'),{'val':'FFFFFF'}),Q(A,'alpha'),{'val':'0'})
         ET.SubElement(ET.SubElement(props,Q(A,'ln')),Q(A,'noFill'))
         ET.SubElement(anchor,Q(XDR,'clientData'))
         expected[f'E{row}']=url
+        expected_geometry[row]=(width,height,left,top)
     content_types=ET.fromstring(files['[Content_Types].xml'])
     if not any(x.get('PartName')=='/'+drawing_name for x in content_types):
         ET.SubElement(content_types,Q(CT,'Override'),{'PartName':'/'+drawing_name,'ContentType':'application/vnd.openxmlformats-officedocument.drawing+xml'})
@@ -161,6 +167,15 @@ def add_image_link_overlays(source,destination,sheet_name='竞品明细'):
         hyperlink=nv.find(Q(A,'hlinkClick'))
         checked[f'E{row}']=relmap[hyperlink.get(Q(R,'id'))]
         if anchor.get('editAs')!='twoCell': raise ValueError('Wrong move/size behavior')
+        to=anchor.find(Q(XDR,'to'))
+        width,height,left,top=expected_geometry[row]
+        markers=[(frm,{'col':4,'colOff':GAP,'row':row-1,'rowOff':GAP}),
+                 (to,{'col':4,'colOff':width-GAP,'row':row-1,'rowOff':height-GAP})]
+        if any(marker is None or any(marker.findtext(Q(XDR,key))!=str(value) for key,value in values.items()) for marker,values in markers):
+            raise ValueError('Hot spot markers must stay inside one E cell')
+        xfrm=anchor.find('./'+Q(XDR,'sp')+'/'+Q(XDR,'spPr')+'/'+Q(A,'xfrm'))
+        if xfrm.find(Q(A,'off')).attrib!={'x':str(left+GAP),'y':str(top+GAP)} or xfrm.find(Q(A,'ext')).attrib!={'cx':str(width-2*GAP),'cy':str(height-2*GAP)}:
+            raise ValueError('Hot spot transform differs from inset markers')
     if checked!=expected: raise ValueError('Hot spot links do not match row ASINs')
     destination.parent.mkdir(parents=True,exist_ok=True)
     fd,temp=tempfile.mkstemp(suffix='.xlsx',prefix='.image-hotspots-',dir=destination.parent)
@@ -176,11 +191,11 @@ def add_image_link_overlays(source,destination,sheet_name='竞品明细'):
         os.replace(temp,destination)
     finally:
         if os.path.exists(temp): os.unlink(temp)
-    return {'overlays':len(records),'existing_drawing_anchors_preserved':original_anchors,'native_image_and_richdata_parts_unchanged':len(protected),'drawing_part':drawing_name,'move_and_size_with_cells':True,'native_wps_click_tested':False,'native_sort_filter_tested':False,'note':'Transparent linked shapes sit above native in-cell images; sorting/filtering must be tested in the target WPS version.'}
+    return {'overlays':len(records),'same_cell_inset_hotspots':len(records),'inset_emu':GAP,'existing_drawing_anchors_preserved':original_anchors,'native_image_and_richdata_parts_unchanged':len(protected),'drawing_part':drawing_name,'move_and_size_with_cells':True,'native_wps_click_tested':False,'native_sort_filter_tested':False,'note':'Transparent linked shapes stay one pixel inside each native image cell; sorting/filtering must be tested in the target WPS version.'}
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('source',type=Path)
     parser.add_argument('destination',type=Path)
     args=parser.parse_args()
-    print(json.dumps(add_image_link_overlays(args.source,args.destination),ensure_ascii=False))
+    parser.error('旧图片热区仅保留给回归测试构造拒绝样本；当前交付禁止E列链接和热区，请使用render_workbook.py')

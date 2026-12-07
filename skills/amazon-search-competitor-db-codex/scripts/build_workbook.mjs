@@ -7,6 +7,7 @@ const [inputPath, schemaPath, outputPath, previewDir = ''] = process.argv.slice(
 if (!inputPath || !schemaPath || !outputPath) throw new Error('Usage: build_workbook.mjs input.json schema.json base.xlsx [preview-dir]');
 const data = JSON.parse(await fs.readFile(inputPath, 'utf8'));
 const schema = JSON.parse(await fs.readFile(schemaPath, 'utf8'));
+const grokFormat = JSON.parse(await fs.readFile(path.resolve(path.dirname(schemaPath),'../assets/grok-format/format.json'),'utf8'));
 const headers = schema.headers;
 const rows = data.records ?? [];
 const wb = Workbook.create();
@@ -36,15 +37,14 @@ const dataEnd=Math.max(2,rows.length+1);
 detail.getRange(`A1:${last}1`).values=[headers];
 if (values.length) detail.getRange(`A2:${last}${values.length+1}`).values=values;
 const used=detail.getRange(`A1:${last}${endRow}`);
-used.format.font={name:'Arial',size:10,color:'#202938'};
-used.format.verticalAlignment='center';
+used.format.font={name:'宋体',size:10,color:'#000000'};
+used.format.verticalAlignment='top';
 used.format.columnWidth=16;
-used.format.rowHeight=76;
+used.format.rowHeight=86;
 used.format.wrapText=true;
-detail.showGridLines=false;
-detail.tabColor='#203A58';
+detail.showGridLines=true;
 const headerRange=detail.getRange(`A1:${last}1`);
-headerRange.format={fill:'#203A58',font:{name:'Arial',size:10,bold:true,color:'#FFFFFF'},wrapText:true,horizontalAlignment:'center',verticalAlignment:'center'};
+headerRange.format={fill:'#305496',font:{name:'宋体',size:10,bold:true,color:'#FFFFFF'},wrapText:true,horizontalAlignment:'center',verticalAlignment:'center'};
 headerRange.format.rowHeight=40;
 const widthOf=(name,width)=>detail.getRange(`${colOf(name)}1:${colOf(name)}${endRow}`).format.columnWidth=width;
 detail.getRange(`A2:C${dataEnd}`).format.columnWidth=9;
@@ -57,6 +57,7 @@ widthOf('包装尺寸(cm)',18);
 widthOf('公司地址',36);
 widthOf('公司主体',36);
 widthOf('卖家主页',30);
+for (const [i,width] of grokFormat.sheets['竞品明细'].widths.entries()) detail.getRange(`${col(i+1)}1:${col(i+1)}${endRow}`).format.columnWidth=width;
 detail.getRange(`F2:G${dataEnd}`).format.wrapText=true;
 detail.getRange(`${colOf('公司地址')}2:${colOf('公司地址')}${dataEnd}`).format.wrapText=true;
 detail.getRange(`${colOf('公司主体')}2:${colOf('公司主体')}${dataEnd}`).format.wrapText=true;
@@ -77,24 +78,23 @@ for(let i=0;i<rows.length;i++) {
     if(index>=0) detail.getRange(`${col(index+1)}${row}`).format.fill='#FFF2CC';
   }
   if(r._sales_estimated) detail.getRange(`${colOf('近一月销量')}${row}`).format.fill='#FCE4D6';
-  const longest=Math.max(76,...[['标题',54],['品牌',16],['公司主体',36],['公司地址',36]].map(([field,width])=>lineHeight(r[field],width)));
-  detail.getRange(`A${row}:${last}${row}`).format.rowHeight=Math.min(409.5,longest);
+  detail.getRange(`A${row}:${last}${row}`).format.rowHeight=86;
 }
 detail.freezePanes.freezeRows(1);
 detail.freezePanes.freezeColumns(5);
 // Native worksheet autoFilter is added after export by the OOXML finishing step.
 const variantRows=data.variants ?? [];
-const variantHeaders=[...new Set(['父ASIN','ASIN',...variantRows.flatMap(r=>Object.keys(r).filter(k=>!k.startsWith('_')))])];
+const variantHeaders=grokFormat.sheets['变体明细'].headers;
 variants.getRangeByIndexes(0,0,1,variantHeaders.length).values=[variantHeaders];
 if(variantRows.length) variants.getRangeByIndexes(1,0,variantRows.length,variantHeaders.length).values=variantRows.map(r=>variantHeaders.map(k=>Object.hasOwn(r._excel_date_values??{},k)?r._excel_date_values[k]:literal(r[k]??null)));
 const vr=variants.getRangeByIndexes(0,0,Math.max(1,variantRows.length+1),variantHeaders.length);
-vr.format={font:{name:'Arial',size:10},verticalAlignment:'center',wrapText:true};
-vr.format.columnWidth=24;
-vr.format.rowHeight=24;
+vr.format={font:{name:'宋体',size:10},wrapText:false};
+vr.format.rowHeight=13;
+for (const [i,width] of grokFormat.sheets['变体明细'].widths.entries()) variants.getRangeByIndexes(0,i,Math.max(1,variantRows.length+1),1).format.columnWidth=width;
 const variantHeader=variants.getRangeByIndexes(0,0,1,variantHeaders.length);
-variantHeader.format={fill:'#203A58',font:{name:'Arial',size:10,bold:true,color:'#FFFFFF'},horizontalAlignment:'center'};
-variantHeader.format.rowHeight=30;
-variants.showGridLines=false;
+variantHeader.format={fill:'#305496',font:{name:'宋体',size:10,bold:true,color:'#FFFFFF'},wrapText:false};
+variantHeader.format.rowHeight=13;
+variants.showGridLines=true;
 variants.freezePanes.freezeRows(1);
 for(let i=0;i<variantRows.length;i++) {
   const record=variantRows[i],row=i+2;
@@ -103,12 +103,12 @@ for(let i=0;i<variantRows.length;i++) {
     if(Object.hasOwn(record._excel_date_values??{},header)) variants.getRange(`${col(j+1)}${row}`).setNumberFormat(dateFormat);
     if(['ASIN','父ASIN'].includes(header)) variants.getRange(`${col(j+1)}${row}`).setNumberFormat('@');
   }
-  variants.getRangeByIndexes(row-1,0,1,variantHeaders.length).format.rowHeight=Math.min(409.5,Math.max(24,...variantHeaders.map(h=>lineHeight(record[h],24))));
+  variants.getRangeByIndexes(row-1,0,1,variantHeaders.length).format.rowHeight=13;
 }
 const captured=data.captured_at ? new Date(data.captured_at) : new Date();
 const beijing=Number.isNaN(captured.getTime()) ? String(data.captured_at) : new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}).format(captured);
 const notesRows=[
- ['项目','内容',''],['搜索词',data.keyword??'',''],['站点',data.marketplace??'US',''],['抓取时间',`${beijing}（北京时间）`,''],
+ ['项目','说明',''],['搜索词',data.keyword??'',''],['站点',data.marketplace??'US',''],['抓取时间',`${beijing}（北京时间）`,''],
  ['配送邮编',data.delivery_postcode??'未核实',''],['商品数量',rows.length,''],
  ['广告剔除规则','只统计已确认的自然搜索卡片；剔除 Sponsored、广告组件；按 ASIN 去重。实际覆盖缺口见下方说明。',''],
  ['列结构','竞品明细固定33列，A到AG，以卖家主页结束。',''],
@@ -144,19 +144,27 @@ for(const record of rows) {
   for(const field of ['标题','公司主体','公司地址']) if(typeof record[field]==='string'&&Array.from(record[field]).length>160) appendLong(record.ASIN,`${field}完整内容`,record[field]);
 }
 for(const record of variantRows) {
-  for(const [field,value] of Object.entries(record)) if(!field.startsWith('_')&&typeof value==='string'&&Array.from(value).length>120) appendLong(record.ASIN??record['父ASIN']??'变体',`变体${field}完整内容`,value);
-  for(const [field,source] of Object.entries(record._sources??{})) appendLong(record.ASIN??'变体',`变体${field}来源`,source);
+  const variantIdentity=[record['搜索结果ASIN'],record['子ASIN']].filter(Boolean).join(' / ')||'变体';
+  if(record._extra_fields && Object.keys(record._extra_fields).length) appendLong(variantIdentity,'变体补充资料',record._extra_fields);
+  for(const [field,value] of Object.entries(record)) if(!field.startsWith('_')&&typeof value==='string'&&Array.from(value).length>120) appendLong(variantIdentity,`变体${field}完整内容`,value);
+  for(const [field,source] of Object.entries(record._sources??{})) appendLong(variantIdentity,`变体${field}来源`,source);
 }
-const notesRange=notes.getRange(`A1:C${notesRows.length}`);
-notesRange.values=notesRows.map(r=>r.map(literal));
-notesRange.format={font:{name:'Arial',size:10},verticalAlignment:'center',wrapText:true};
-notesRange.format.rowHeight=32;
-notes.getRange(`A1:A${notesRows.length}`).format.columnWidth=22;
-notes.getRange(`B1:B${notesRows.length}`).format.columnWidth=28;
-notes.getRange(`C1:C${notesRows.length}`).format.columnWidth=90;
-notes.getRange('A1:C1').format={fill:'#203A58',font:{name:'Arial',size:10,bold:true,color:'#FFFFFF'}};
-for(let i=1;i<notesRows.length;i++) notes.getRange(`A${i+1}:C${i+1}`).format.rowHeight=Math.min(409.5,Math.max(32,lineHeight(notesRows[i][0],22),lineHeight(notesRows[i][1],28),lineHeight(notesRows[i][2],90)));
-notes.showGridLines=false;
+const notesValues=notesRows.map(([item,content,source])=>source?[`${item}${content?' '+content:''}`,source]:[item,content]);
+const notesRange=notes.getRange(`A1:B${notesValues.length}`);
+notesRange.values=notesValues.map(r=>r.map(literal));
+notesRange.format={font:{name:'宋体',size:10},verticalAlignment:'top',wrapText:true};
+notesRange.format.rowHeight=13;
+notes.getRange(`A1:A${notesValues.length}`).format.columnWidth=28;
+notes.getRange(`A2:A${notesValues.length}`).format.font.bold=true;
+notes.getRange(`B1:B${notesValues.length}`).format.columnWidth=100;
+notes.getRange('A1:B1').format={fill:'#305496',font:{name:'宋体',size:10,bold:true,color:'#FFFFFF'},horizontalAlignment:'center',verticalAlignment:'center',wrapText:true};
+for(let i=1;i<notesValues.length;i++) {
+  const count=Math.max(1,...notesValues[i].map((value,j)=>String(value??'').split('\n').reduce((sum,line)=>sum+Math.max(1,Math.ceil(visualLength(line)/(j?90:24))),0)));
+  // WPS wraps mixed Chinese/Latin text slightly sooner than the width estimate.
+  // Retain the reference's 13-point line grid and allow one spare multiline row.
+  notes.getRange(`A${i+1}:B${i+1}`).format.rowHeight=Math.min(409.5,(count>1?count+1:count)*13);
+}
+notes.showGridLines=true;
 wb.recalculate();
 const inspected=await wb.inspect({kind:'table',range:`竞品明细!A1:M${Math.min(4,rows.length+1)}`,include:'values,formulas',tableMaxRows:4,tableMaxCols:13,maxChars:2500});
 const errors=await wb.inspect({kind:'match',searchTerm:'#REF!|#DIV/0!|#VALUE!|#NAME\\?|#N/A|#NUM!|#NULL!|#SPILL!|#CALC!',options:{useRegex:true,maxResults:20},maxChars:1000});
@@ -171,7 +179,7 @@ if(previewDir) {
     detail.getRange(`E${i+2}`).values=[[null]];
     detail.images.add({dataUrl:`data:${mime};base64,${bytes.toString('base64')}`,anchor:{from:{row:i+1,col:4,rowOffsetPx:3,colOffsetPx:3},extent:{widthPx:104,heightPx:92}}});
   }
-  for(const [sheetName,range,name] of [['竞品明细',`A1:M${Math.min(5,rows.length+1)}`,'竞品明细'],['竞品明细',`N1:${last}${Math.min(5,rows.length+1)}`,'竞品明细右侧'],['变体明细',`A1:${col(Math.min(variantHeaders.length,6))}${Math.min(5,variantRows.length+1)}`,'变体明细'],['说明',`A1:C${Math.min(18,notesRows.length)}`,'说明']]) {
+  for(const [sheetName,range,name] of [['竞品明细',`A1:M${Math.min(5,rows.length+1)}`,'竞品明细'],['竞品明细',`N1:${last}${Math.min(5,rows.length+1)}`,'竞品明细右侧'],['变体明细',`A1:G${Math.min(5,variantRows.length+1)}`,'变体明细'],['说明',`A1:B${Math.min(18,notesValues.length)}`,'说明']]) {
     const blob=await wb.render({sheetName,range,scale:1,format:'png'});
     await fs.writeFile(path.join(previewDir,`${name}.png`),new Uint8Array(await blob.arrayBuffer()));
   }

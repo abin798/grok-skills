@@ -15,9 +15,10 @@ from zoneinfo import ZoneInfo
 from in_cell_images import finish_workbook
 from validate_workbook import validate_workbook,expected_date_values,excel_date_serial,excel_beijing_date_serial,highlighted_fields,remove_legacy_export_data,normalize_fba_fee,normalize_package_size,normalize_package_weight
 from patch_link_styles import patch_link_styles
-from add_link_overlays import add_image_link_overlays
+from apply_grok_format import apply_grok_format
 
 HERE=Path(__file__).resolve().parent
+from variant_layout import VARIANT_HEADERS, normalized_variants
 
 def runtime_paths():
     base=Path.home()/'.cache/codex-runtimes/codex-primary-runtime/dependencies'
@@ -35,6 +36,7 @@ def prepare_data(input_path,allow_missing_images=False):
     for field in ['variants','notes']:
         if field in data and not isinstance(data[field],list): raise ValueError(f'{field} must be a list')
     remove_legacy_export_data(data)
+    data['variants']=normalized_variants(data)
     data.setdefault('notes',[])
     if data.get('sample'):
         data['notes'].insert(0,'演示数据，仅用于验证格式和功能，不代表真实商品、卖家或销量。')
@@ -105,7 +107,7 @@ def main():
     parser.add_argument('--output',type=Path)
     parser.add_argument('--preview-dir',type=Path)
     parser.add_argument('--allow-missing-images',action='store_true')
-    parser.add_argument('--no-wps-click-layer',action='store_true',help='Keep native images and normal hyperlinks but omit transparent WPS click hot spots')
+    parser.add_argument('--no-wps-click-layer',action='store_true',help='Compatibility option: E images are always unlinked and have no click layer')
     args=parser.parse_args()
     input_path=args.input.resolve()
     data=prepare_data(input_path,args.allow_missing_images)
@@ -140,15 +142,16 @@ def main():
             if data.get('records'):
                 working=temp/'linked.xlsx'
                 link_report=patch_link_styles(native,working,add_asin_links=True)
+            formatted=temp/'grok-formatted.xlsx'
+            format_report=apply_grok_format(working,formatted)
+            working=formatted
             overlay_report=None
-            if report['embedded_images'] and not args.no_wps_click_layer:
-                overlay_report=add_image_link_overlays(working,pending)
-            else: shutil.copyfile(working,pending)
-            validation=validate_workbook(pending,data,schema,require_click_layer=not args.no_wps_click_layer)
+            shutil.copyfile(working,pending)
+            validation=validate_workbook(pending,data,schema)
             os.replace(pending,output)
         finally:
             pending.unlink(missing_ok=True)
-    print(json.dumps({'output':str(output),**report,'link_style':link_report,'click_layer':overlay_report,'validation':validation},ensure_ascii=False))
+    print(json.dumps({'output':str(output),**report,'link_style':link_report,'grok_format':format_report,'click_layer':overlay_report,'validation':validation},ensure_ascii=False))
 
 if __name__=='__main__':
     try: main()

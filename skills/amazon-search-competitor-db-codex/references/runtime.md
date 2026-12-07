@@ -7,13 +7,13 @@ python3 <skill>/scripts/render_workbook.py <input.json> --output <output.xlsx> -
 python3 <skill>/scripts/validate_workbook.py <output.xlsx> --input <input.json>
 ```
 
-默认WPS兼容；--no-wps-click-layer关闭透明层；--allow-missing-images只用于明确部分交付。以--help为准。
+E列主图不设置超链接；商品页通过D列ASIN打开。--allow-missing-images只用于明确部分交付。以--help为准。
 
 ## 图片和链接
 
-E列用t=e/vm、XLRICHVALUE、richData和内置PNG/JPEG保留原生Place in Cell图片。D列ASIN、E列主图和AG列卖家页有标准Hyperlink样式及链接，D列文字链接指向 `https://www.amazon.com/dp/{ASIN}`。WPS可能读取E链接却拦截图片点击，所以默认在每个图片单元格上方加透明DrawingML矩形链接热区（xdr:sp+a:hlinkClick），不是浮动替代图片。twoCellAnchor随单元格移动/缩放；D文字链接提供另一入口。
+E列用t=e/vm、XLRICHVALUE、richData和内置PNG/JPEG保留原生Place in Cell图片。E列没有单元格超链接、透明点击层或形状链接。D列ASIN和AG列卖家页保留可点击链接，D列指向 `https://www.amazon.com/dp/{ASIN}`；变体明细D列子ASIN也保留商品链接。验证器拒绝E列超链接或Codex主图热区重新进入交付文件。
 
-该点击方案在一次真实Mac WPS任务中观测成功，不保证所有版本排序/筛选行为。目标版本可用时核查排序/筛选后的ASIN对应；结构验证不能声称已经原生验证。透明形状是sp，替代图片是pic，不要把所有drawing都误判为浮动图片。
+基表仍由artifact-tool创建，`apply_grok_format.py`只用ZIP/XML应用 `assets/grok-format/` 中的纯格式资源；不包含样表商品数据。主表33列、变体7列、说明2列，所有字体、颜色、列宽、主表40/86行高、网格线和冻结与用户确认的Grok成品一致。第三方来源的浅黄标记只按已输入的来源状态保留，不推断事实。
 
 _localImage的Text是替代文字，不能编造成URL字段。最终文件不得经不保留richData的库再次保存。已有richData/metadata的任意历史工作簿不是生成器基表输入，避免覆盖旧图片索引。
 

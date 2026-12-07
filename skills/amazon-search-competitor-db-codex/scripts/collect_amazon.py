@@ -88,6 +88,19 @@ class FetchFailure(RuntimeError):
     pass
 
 
+def validate_collection_mode(args):
+    """Fail before creating a fetcher; batch details must use MCP or saved HTML."""
+    if args.offline_html_dir:
+        return
+    if not getattr(args, "live_search", False):
+        raise FetchFailure("默认不直接访问Amazon；请导入已有HTML。任务允许少量新搜索页取证时才可使用--live-search，不能用于整批关键词。")
+    if args.details:
+        raise FetchFailure("禁止直接批量访问Amazon详情；--details仅支持--offline-html-dir。请用已有MCP补充详情。")
+    work = Path(args.work_dir).resolve()
+    if any((parent / "STOP_DIRECT_AMAZON").exists() for parent in (work, *work.parents)):
+        raise FetchFailure("任务目录或上级目录有STOP_DIRECT_AMAZON停止标记，不能自动恢复直接访问。")
+
+
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -191,6 +204,40 @@ def observed_postcode(tree):
     return None
 
 
+def product_title(node, asin):
+    """Prefer an explicit title linked to this card's ASIN over a brand h2."""
+    headings = [n for n in node.nodes() if n.tag == "h2"]
+
+    def linked_to_product(heading):
+        links = [n for n in heading.nodes() if n.tag == "a"]
+        current = heading
+        while current is not node:
+            if current is None or current.attrs.get("data-component-type") == "s-search-result":
+                return False
+            if current.tag == "a":
+                links.append(current)
+            current = current.parent
+        for link in links:
+            parsed = urlparse(urljoin("https://www.amazon.com", link.attrs.get("href", "")))
+            host = (parsed.hostname or "").lower()
+            if host != "amazon.com" and not host.endswith(".amazon.com"):
+                continue
+            match = re.search(r"/(?:dp|gp/product)/([A-Z0-9]{10})(?:/|$)", parsed.path, re.I)
+            if match and match.group(1).upper() == asin:
+                return True
+        return False
+
+    linked = [heading for heading in headings if linked_to_product(heading)]
+    for heading in linked:
+        label = SPACE.sub(" ", heading.attrs.get("aria-label", "")).strip()
+        if label:
+            return label
+    for heading in linked:
+        if "a-text-normal" in heading.attrs.get("class", "").split() and heading.text():
+            return heading.text()
+    return headings[0].text() if headings else None
+
+
 def extract_results(tree, page, source):
     result, position = [], 0
     for node in tree.nodes():
@@ -202,9 +249,9 @@ def extract_results(tree, page, source):
         position += 1
         record = {"页码": page, "页内位置": position, "ASIN": asin,
                   "_sources": {"ASIN": source, "页码": source, "页内位置": source}}
-        heading = node.find(lambda n: n.tag == "h2")
-        if heading:
-            record["标题"] = heading.text()
+        title = product_title(node, asin)
+        if title is not None:
+            record["标题"] = title
         record["价格"] = extract_price(node)
         icon = node.klass("a-icon-alt")
         if icon and re.search(r"out of 5|5 stars", icon.text(), re.I):
@@ -325,7 +372,43 @@ def save_image(fetcher, record, directory):
     return None
 
 
+def offline_search_source(directory, tree, keyword, page):
+    """Verify the saved page identity before assigning any organic ranks."""
+    manifest = Path(directory) / "sources.json"
+    recorded = None
+    if manifest.is_file():
+        try:
+            recorded = json.loads(manifest.read_text(encoding="utf-8"))[str(page)]
+        except (ValueError, TypeError, KeyError, OSError) as error:
+            raise FetchFailure("来源清单缺少本页的有效原始URL") from error
+        if not isinstance(recorded, str) or not recorded:
+            raise FetchFailure("来源清单的页面URL无效")
+    canonicals = [n.attrs.get("href") for n in tree.nodes() if n.tag == "link" and
+                  "canonical" in (n.attrs.get("rel") or "").lower().split()]
+    urls = ([recorded] if recorded else []) + canonicals
+    if not urls:
+        raise FetchFailure("页面缺少canonical和原始来源清单，无法核实站点、关键词和页码")
+    for i, value in enumerate(urls):
+        if not isinstance(value, str) or not value:
+            raise FetchFailure("归档的页面URL无效")
+        # A canonical can omit the page or keyword when the capture URL proves it.
+        corroborating = bool(recorded and i > 0)
+        url = urlparse(urljoin(recorded, value) if corroborating else value)
+        if (url.scheme != "https" or url.netloc.lower() not in ("amazon.com", "www.amazon.com")
+                or not (url.path.rstrip("/") == "/s" or url.path.startswith("/s/") or url.path.rstrip("/").endswith("/s"))):
+            raise FetchFailure("原始URL与美国站搜索页不一致")
+        query = parse_qs(url.query, keep_blank_values=True)
+        if any(name in query for name in ("s", "rh", "node")):
+            raise FetchFailure("原始URL附有排序或类目限制")
+        if ("k" in query or not corroborating) and query.get("k") != [keyword]:
+            raise FetchFailure("原始URL与请求关键词不一致")
+        if ("page" in query or not corroborating) and query.get("page", ["1"]) != [str(page)]:
+            raise FetchFailure("原始URL与请求页码不一致")
+    return urls[0]
+
+
 def collect(args):
+    validate_collection_mode(args)
     work = Path(args.work_dir).resolve()
     evidence = work / "evidence"
     images = work / "images"
@@ -348,6 +431,8 @@ def collect(args):
         try:
             html = fetcher.get(url, f"page{page}.html")
             tree = parse_html(html)
+            if args.offline_html_dir:
+                url = offline_search_source(args.offline_html_dir, tree, args.keyword, page)
             records = extract_results(tree, page, url)
             if not records:
                 no_results = bool(re.search(r"No results for|No results found", tree.text(), re.I))
@@ -377,6 +462,9 @@ def collect(args):
         except FetchFailure as exc:
             result["status"] = "incomplete"
             result["notes"].append(f"第{page}页未完成：{exc}。未取得页面不以数据库搜索结果补作自然排名。")
+            if not args.offline_html_dir:
+                (work / "STOP_DIRECT_AMAZON").write_text(str(exc) + "\n", encoding="utf-8")
+                result["amazon_network_stopped"] = True
             break
     result["search_coverage_complete"] = reached_end or len(result["pages_collected"]) == args.pages
     if postcodes and postcodes[0] and all(value == postcodes[0] for value in postcodes):
@@ -440,7 +528,8 @@ def main():
     parser.add_argument("--pages", type=int, choices=range(1, 4), default=3)
     parser.add_argument("--postcode", help="请求邮编；仅核验页面显示，不伪称自动设置")
     parser.add_argument("--offline-html-dir", help="page1.html等、details/ASIN.html与images/原文件名；禁止网络请求")
-    parser.add_argument("--details", action="store_true", help="依次抓商品详情；遇访问限制停止补充")
+    parser.add_argument("--live-search", action="store_true", help="仅任务允许时少量顺序搜索页取证；不可循环用于整批词，不含详情请求")
+    parser.add_argument("--details", action="store_true", help="仅解析离线详情HTML，不允许直接批量请求详情")
     parser.add_argument("--max-details", type=int, default=200)
     args = parser.parse_args()
     if not args.keyword.strip():
@@ -449,7 +538,10 @@ def main():
         parser.error("邮编必须是美国五位邮编")
     if args.max_details < 1:
         parser.error("--max-details必须大于0")
-    return collect(args)
+    try:
+        return collect(args)
+    except FetchFailure as exc:
+        parser.error(str(exc))
 
 
 if __name__ == "__main__":
