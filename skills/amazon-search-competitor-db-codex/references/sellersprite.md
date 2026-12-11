@@ -12,7 +12,8 @@
 | 批量商品快照 | 优先mcp__sellerdex__competitor_lookup，备用卖家精灵同口径批量接口 | asins最多40个；variation=N可能扩展同父系列并分页，数量以实时schema为准 |
 | 历史观测 | 可用的Keepa历史接口，同等条件优先SellerDex | 不含销量；返回窗口起点不证明上架日 |
 | 卖家公司/地址 | mcp__sorftime__seller_detail | 美国站，query_type=2，name=卖家ID；明确第三方快照 |
-| FBA配送费和包装尺寸重量 | Sorftime product_detail | 标示每确切ASIN 1点；先匹配响应ASIN，再取fba_fee、package_size_cm、weight_g |
+| FBA配送费与包装重量 | Sorftime product_detail | 核对确切ASIN后取fba_fee、weight_g |
+| 包装尺寸（M列） | Sorftime product_detail，缺失或明显异常时用 SellerDex competitor_lookup / ss_keepa_info | 只取确切ASIN的独立包装字段，换算和留空规则见 [补齐资料](enrichment.md#fba配送费包装尺寸与包装重量) |
 
 ## 批量结果
 
@@ -28,7 +29,7 @@ units在同父子体中可能完全相同，粒度未确认时不填主表子体
 
 `product_detail` 的结果按ASIN放进本次任务目录的 `sorftime_cache.json`。键是ASIN，值至少包含 `fba_fee`、`package_size_cm`、`weight_g`；没有的字段写 null，不要省略成另一个商品的值。记录响应身份、站点、获取时间、原始证据及原因，错误不缓存为成功。普通续做先命中缓存，只查未成功取得的ASIN；用户明确要求复查旧缺项时，可按 [batch-revision.md](batch-revision.md) 定向刷新，每轮每个唯一ASIN至多一次。写回用临时文件加 rename。多个搜索词共用这一份任务缓存，不把缓存路径写成某一环境的固定绝对路径。
 
-合并时只认确切ASIN。尺寸保持厘米，重量保持克，FBA配送费保持美元。空值、负数和无法解析的值留在缺口里，不估算。
+合并时只认确切ASIN。Sorftime缓存保留原始厘米、克和美元口径。M列按补齐规则核验SellerDex独立包装尺寸，单独保留来源。
 
 ## 分钟流控
 

@@ -150,7 +150,7 @@ def normalize_package_weight(value):
     return None if number is None else int(number)
 
 def normalize_package_size(value):
-    """Sorftime centimeters as 「长 × 宽 × 高」. Missing stays null; units are not converted."""
+    """Verified package dimensions in centimeters as 「长 × 宽 × 高」. Input units must already be normalized."""
     if value is None or value=='': return None
     if isinstance(value,(list,tuple)):
         parts=[]

@@ -43,7 +43,7 @@ python3 <skill>/scripts/collect_amazon.py --keyword '<搜索词>' --work-dir '<�
 - AA列缺更新时间时继续查详情的真实 `updatedTime`，保存原始UTC毫秒 `_sellersprite_updated_at_ms`，由生成器按北京时间取日期。禁止查询时刻、createdTime或销量快照时间代填。分钟流控缓存后等待窗口恢复，不当作永久缺失。
 - 公司地址（Z）和公司主体（AD）优先Amazon正式公司及地址；页面不可得时，可用按卖家ID精确查询的第三方明确字段，标来源及未直接核实，不把已有资料全部留空。品牌和店铺不能推断为公司；Amazon自营无正式主体/地址证据则留空。
 - `1K+ bought in past month` 仅取下限，保留 `_sales_display` 和 `_sales_lower_bound: true`。第三方估算只有周期/粒度明确匹配才能补主表并标橙。未确认子体粒度的同父units保留副表/证据，不作子体销量、不相加。
-- FBA配送费、包装尺寸(cm)、包装重量(g)只来自 Sorftime `product_detail`（接口当前标示每个ASIN 1点，实际扣点另行核实）：`fba_fee` 为美元，包装尺寸和重量按接口的厘米、克原样取值，不换算。尺寸写成「长 × 宽 × 高」，重量写成整数。普通续做先查任务目录里按ASIN键控的 `sorftime_cache.json`，成功记录不重复请求；成功后原子写回。缺失、空值和负数保持 null，不猜测、不用相似商品或父体填补。
+- FBA配送费和包装重量只用 Sorftime `product_detail`，包装尺寸（M列）优先用同接口的厘米值。Sorftime 缺失或明显异常时，按美国站确切 ASIN 从 SellerDex 核实独立包装字段 `pkgDimensions`，确认原始单位后换算成厘米填 M 列，并在「说明」逐款记录来源。具体核验、换算及留空规则见 [补齐资料](references/enrichment.md#fba配送费包装尺寸与包装重量)。
 - SellerDex达到总访问上限、额度耗尽或权限不足时停止该路径，先用仍可用的卖家精灵补同口径字段，再用已授权Sorftime按确切ASIN补其可覆盖字段，不因一个来源受限而停止全部工作。AA列只接受同口径的真实`updatedTime`并标明实际连接，Sorftime查询时间不能代填。用户明确要求复查旧缺项时，可以定向刷新旧缓存的缺失项；同轮跨表ASIN去重，只查一次，逐字段保存仍缺失原因。不能把“有缓存”理解成永不复查。具体来源、缓存及费用边界见上述补齐参考。
 
 ## 输入与生成

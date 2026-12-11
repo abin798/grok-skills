@@ -28,7 +28,7 @@ python3 <skill-installer目录>/scripts/install-skill-from-github.py --repo abin
 
 ## 运行条件
 
-目标Codex需有Spreadsheets工作流的bundled Node、Python、artifact-tool，路径从目标环境查询。同等字段、粒度、时效、可信度及可用条件下，按用户费用偏好优先SellerDex查询商品和真实更新时间，卖家精灵作为同口径备用；Sorftime `product_detail` 按确切ASIN补FBA配送费和包装尺寸重量，并按卖家ID补公司资料。三路来源与用量分别记录。工具名称和权限以目标环境为准。Skill不含密钥、账号或真实调研文件，安装不会复制另一电脑的授权。
+目标Codex需有Spreadsheets工作流的bundled Node、Python、artifact-tool，路径从目标环境查询。同等字段、粒度、时效、可信度及可用条件下，按用户费用偏好优先SellerDex查询商品和真实更新时间，卖家精灵作为同口径备用；Sorftime `product_detail` 按确切ASIN补FBA配送费和包装重量，优先提供M列包装尺寸。Sorftime包装尺寸缺失或明显异常时，用SellerDex核对同一ASIN的独立包装字段，换算为厘米并逐款注明来源。未核实留空。公司资料通过Sorftime按卖家ID补齐。三路来源与用量分别记录。工具名称和权限以目标环境为准。Skill不含密钥、账号或真实调研文件，安装不会复制另一电脑的授权。
 
 缺失资料应继续合理补查；不能核实的明确留缺口。第三方公司资料保留来源、底色和核实状态。完整流程见SKILL.md。
 

@@ -514,7 +514,7 @@ def collect(args):
     result["enrichment_complete"] = False
     if any("_sales_display" in record for record in result["records"]):
         result["notes"].append("近一月销量中的Amazon bought in past month为页面购买量展示；带+的数值仅为下限，原始文本保留在各商品_sales_display中，不能视为精确销量。")
-    result["notes"].append("本助手没有调用卖家精灵或Sorftime，点数使用为0。品牌、上架时间、父ASIN、销量估算、公司主体地址，以及FBA配送费、包装尺寸和包装重量，须按Skill继续补证据；后三项只来自按确切ASIN合并的product_detail，未取得保持null。")
+    result["notes"].append("本助手没有调用卖家精灵或Sorftime，点数使用为0。品牌、上架时间、父ASIN、销量估算、公司主体地址，以及FBA配送费、包装尺寸和包装重量，须按Skill继续补证据；FBA配送费与包装重量通过Sorftime按确切ASIN补齐。包装尺寸优先Sorftime，缺失或明显异常时由SellerDex核实独立包装尺寸。未核实保持null。")
     output = work / "competitors.json"
     output.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({"output": str(output), "status": result["status"], "search_coverage_complete": result["search_coverage_complete"], "products": len(result["records"]), "images": len(result["records"]) - len(image_failures)}, ensure_ascii=False))
